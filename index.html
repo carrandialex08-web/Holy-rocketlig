@@ -1,0 +1,247 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta name="theme-color" content="#07131c">
+  <title>Turbo Tumble — Arcade Car Soccer</title>
+  <style>
+    :root { color-scheme: dark; font-family: system-ui, -apple-system, Segoe UI, sans-serif; }
+    * { box-sizing: border-box; }
+    body { margin: 0; min-height: 100vh; display: grid; place-items: center; padding: 22px; color: #eef7ff; background: radial-gradient(ellipse at 50% 0%, #173b4a 0, #0b1c28 48%, #050b11 100%); }
+    main { width: min(1100px, 100%); }
+    header { display: flex; align-items: center; justify-content: space-between; gap: 16px; margin: 0 0 14px; }
+    h1 { margin: 0; font-size: clamp(1.35rem, 3vw, 2rem); letter-spacing: .08em; text-transform: uppercase; }
+    h1 span { color: #54e6ca; }
+    .scoreboard { display: flex; align-items: center; gap: 18px; padding: 9px 18px; border: 1px solid #ffffff24; border-radius: 12px; background: #07131cbb; font-weight: 800; font-size: 1.35rem; }
+    .scoreboard .you { color: #54e6ca; } .scoreboard .cpu { color: #ff9a67; }
+    .arena-wrap { position: relative; overflow: hidden; border: 2px solid #83d8d044; border-radius: 16px; box-shadow: 0 22px 70px #0009; background: #123b3a; }
+    canvas { display: block; width: 100%; height: auto; aspect-ratio: 5 / 3; }
+    #message { position: absolute; inset: 0; display: grid; place-items: center; pointer-events: none; text-align: center; font-size: clamp(1.5rem, 5vw, 3rem); font-weight: 900; letter-spacing: .08em; text-shadow: 0 3px 20px #000; }
+    #message small { display: block; margin-top: 8px; font-size: .38em; letter-spacing: .12em; color: #d3f7ef; }
+    .below { display: flex; justify-content: space-between; align-items: center; gap: 16px; flex-wrap: wrap; margin-top: 14px; }
+    .help { color: #b5cbd3; font-size: .92rem; line-height: 1.6; }
+    kbd { display: inline-block; padding: 2px 7px; border: 1px solid #ffffff38; border-radius: 5px; background: #ffffff10; color: #fff; font: inherit; font-size: .85em; }
+    button { border: 1px solid #54e6ca88; border-radius: 9px; padding: 10px 16px; background: #54e6ca18; color: #eafffb; font: inherit; font-weight: 700; cursor: pointer; }
+    button:hover { background: #54e6ca30; }
+    .touch { display: none; margin-top: 12px; justify-content: space-between; align-items: center; gap: 8px; }
+    .touch-group { display: flex; gap: 8px; }
+    .touch button { min-width: 52px; min-height: 48px; touch-action: none; user-select: none; }
+    @media (pointer: coarse) { .touch { display: flex; } .help { font-size: .82rem; } }
+    @media (max-width: 560px) { body { padding: 12px; } header { align-items: flex-start; } .scoreboard { gap: 10px; padding: 7px 12px; font-size: 1.1rem; } }
+  </style>
+</head>
+<body>
+  <main>
+    <header>
+      <h1><span>Turbo</span> Tumble</h1>
+      <div class="scoreboard" aria-label="Score"><span class="you" id="player-score">0</span><span>—</span><span class="cpu" id="cpu-score">0</span></div>
+    </header>
+    <div class="arena-wrap">
+      <canvas id="game" width="1000" height="600" aria-label="Top-down car soccer game"></canvas>
+      <div id="message"><div>3<small>GET READY</small></div></div>
+    </div>
+    <div class="below">
+      <div class="help"><strong>Drive:</strong> <kbd>W</kbd><kbd>A</kbd><kbd>S</kbd><kbd>D</kbd> or arrow keys &nbsp; <strong>Boost:</strong> <kbd>Space</kbd> &nbsp; <strong>Restart:</strong> <kbd>R</kbd><br>Score by sending the ball through the other team's glowing goal.</div>
+      <button id="restart" type="button">New match</button>
+    </div>
+    <div class="touch" aria-label="Touch controls">
+      <div class="touch-group"><button data-key="a">◀</button><button data-key="d">▶</button></div>
+      <div class="touch-group"><button data-key="w">▲</button><button data-key="s">▼</button><button data-key=" ">⚡</button></div>
+    </div>
+  </main>
+<script>
+(() => {
+  const canvas = document.querySelector('#game');
+  const ctx = canvas.getContext('2d');
+  const W = canvas.width, H = canvas.height;
+  const scoreEls = [document.querySelector('#player-score'), document.querySelector('#cpu-score')];
+  const message = document.querySelector('#message');
+  const keys = new Set();
+  const field = { left: 40, right: 960, top: 40, bottom: 560, goalTop: 220, goalBottom: 380 };
+  let scores, player, rival, ball, countdown, goalPause, lastTime, particles, ended;
+
+  function makeCar(x, y, angle, color, accent) {
+    return { x, y, vx: 0, vy: 0, angle, color, accent, radius: 25, boost: 100, cooldown: 0 };
+  }
+  function resetPositions() {
+    player = makeCar(255, H / 2, 0, '#42e6c4', '#d7fff4');
+    rival = makeCar(745, H / 2, Math.PI, '#ff895f', '#fff0d6');
+    ball = { x: W / 2, y: H / 2, vx: 0, vy: 0, r: 17 };
+    particles = [];
+  }
+  function newMatch() {
+    scores = [0, 0]; ended = false; goalPause = 0; countdown = 3;
+    scoreEls.forEach((el, i) => el.textContent = scores[i]);
+    resetPositions(); showMessage('3', 'GET READY');
+  }
+  function showMessage(title, subtitle = '') {
+    message.innerHTML = `<div>${title}${subtitle ? `<small>${subtitle}</small>` : ''}</div>`;
+    message.style.display = 'grid';
+  }
+  function hideMessage() { message.style.display = 'none'; }
+  function clamp(v, min, max) { return Math.max(min, Math.min(max, v)); }
+  function length(x, y) { return Math.hypot(x, y); }
+  function controls() {
+    const up = keys.has('w') || keys.has('arrowup');
+    const down = keys.has('s') || keys.has('arrowdown');
+    const left = keys.has('a') || keys.has('arrowleft');
+    const right = keys.has('d') || keys.has('arrowright');
+    const moving = Math.abs(player.vx) + Math.abs(player.vy) > 12;
+    const steer = (right ? 1 : 0) - (left ? 1 : 0);
+    if (moving) player.angle += steer * 2.8 * (player.vx * Math.cos(player.angle) + player.vy * Math.sin(player.angle) < 0 ? -1 : 1) * (1 / 60);
+    const thrust = (up ? 1 : 0) - (down ? 0.65 : 0);
+    const boosting = keys.has(' ') && player.boost > 0 && thrust > 0;
+    const power = boosting ? 540 : 330;
+    player.vx += Math.cos(player.angle) * thrust * power / 60;
+    player.vy += Math.sin(player.angle) * thrust * power / 60;
+    if (boosting) {
+      player.boost = Math.max(0, player.boost - 32 / 60);
+      if (Math.random() < 0.7) particles.push({ x: player.x - Math.cos(player.angle) * 25, y: player.y - Math.sin(player.angle) * 25, life: .35, color: '#f8ca62' });
+    } else player.boost = Math.min(100, player.boost + 12 / 60);
+    if (Math.abs(steer) > 0 && Math.abs(thrust) < .1) player.angle += steer * 2.8 / 60;
+    limitCar(player);
+  }
+  function limitCar(car) {
+    const speed = length(car.vx, car.vy), max = car === player && keys.has(' ') ? 410 : 315;
+    if (speed > max) { car.vx *= max / speed; car.vy *= max / speed; }
+    car.vx *= .986; car.vy *= .986;
+  }
+  function aiStep(dt) {
+    const targetX = ball.x + (ball.vx > 0 ? 20 : -12);
+    const targetY = ball.y + ball.vy * .12;
+    const desired = Math.atan2(targetY - rival.y, targetX - rival.x);
+    let diff = Math.atan2(Math.sin(desired - rival.angle), Math.cos(desired - rival.angle));
+    rival.angle += clamp(diff, -2.7 * dt, 2.7 * dt);
+    if (Math.abs(diff) < 1.2) { rival.vx += Math.cos(rival.angle) * 245 * dt; rival.vy += Math.sin(rival.angle) * 245 * dt; }
+    limitCar(rival);
+  }
+  function carBallCollision(car) {
+    const dx = ball.x - car.x, dy = ball.y - car.y, d = length(dx, dy), min = car.radius + ball.r;
+    if (d >= min) return;
+    const nx = d ? dx / d : Math.cos(car.angle), ny = d ? dy / d : Math.sin(car.angle);
+    const overlap = min - d;
+    ball.x += nx * overlap; ball.y += ny * overlap;
+    const rel = (car.vx - ball.vx) * nx + (car.vy - ball.vy) * ny;
+    const hit = Math.max(0, rel) + 165;
+    ball.vx -= nx * hit * 1.13; ball.vy -= ny * hit * 1.13;
+    car.vx += nx * 20; car.vy += ny * 20;
+    for (let i = 0; i < 5; i++) particles.push({ x: ball.x, y: ball.y, life: .25 + Math.random() * .25, color: '#eafcff' });
+  }
+  function ballWalls() {
+    if (ball.y - ball.r < field.top) { ball.y = field.top + ball.r; ball.vy = Math.abs(ball.vy) * .78; }
+    if (ball.y + ball.r > field.bottom) { ball.y = field.bottom - ball.r; ball.vy = -Math.abs(ball.vy) * .78; }
+    if (ball.x - ball.r < field.left && (ball.y < field.goalTop || ball.y > field.goalBottom)) { ball.x = field.left + ball.r; ball.vx = Math.abs(ball.vx) * .78; }
+    if (ball.x + ball.r > field.right && (ball.y < field.goalTop || ball.y > field.goalBottom)) { ball.x = field.right - ball.r; ball.vx = -Math.abs(ball.vx) * .78; }
+    if (ball.x < field.left - 10 && ball.y > field.goalTop && ball.y < field.goalBottom) score(1);
+    if (ball.x > field.right + 10 && ball.y > field.goalTop && ball.y < field.goalBottom) score(0);
+  }
+  function score(team) {
+    if (goalPause > 0 || ended) return;
+    scores[team]++; scoreEls[team].textContent = scores[team]; goalPause = 1.35;
+    const winning = scores[team] >= 5;
+    if (winning) { ended = true; showMessage(team === 0 ? 'YOU WIN!' : 'CPU WINS!', 'PRESS R OR NEW MATCH'); }
+    else showMessage(team === 0 ? 'GOAL!' : 'THEY SCORED!', 'KICKOFF IN A MOMENT');
+  }
+  function update(dt) {
+    if (countdown > 0) {
+      countdown -= dt;
+      if (countdown <= 0) hideMessage();
+      else showMessage(String(Math.ceil(countdown)), 'GET READY');
+      return;
+    }
+    if (goalPause > 0) {
+      goalPause -= dt;
+      if (!ended && goalPause <= 0) { resetPositions(); countdown = .8; showMessage('GO!', ''); }
+      return;
+    }
+    if (ended) return;
+    controls(); aiStep(dt);
+    player.x += player.vx * dt; player.y += player.vy * dt;
+    rival.x += rival.vx * dt; rival.y += rival.vy * dt;
+    for (const car of [player, rival]) {
+      car.x = clamp(car.x, field.left + car.radius, field.right - car.radius);
+      car.y = clamp(car.y, field.top + car.radius, field.bottom - car.radius);
+    }
+    carBallCollision(player); carBallCollision(rival);
+    ball.x += ball.vx * dt; ball.y += ball.vy * dt;
+    ball.vx *= Math.pow(.992, dt * 60); ball.vy *= Math.pow(.992, dt * 60);
+    ballWalls();
+    particles = particles.filter(p => (p.life -= dt) > 0);
+  }
+  function drawField() {
+    ctx.fillStyle = '#0c252b'; ctx.fillRect(0, 0, W, H);
+    ctx.fillStyle = '#16443d'; ctx.fillRect(field.left, field.top, field.right - field.left, field.bottom - field.top);
+    for (let i = 0; i < 10; i++) {
+      ctx.fillStyle = i % 2 ? '#ffffff04' : '#00000008';
+      ctx.fillRect(field.left + i * 92, field.top, 92, field.bottom - field.top);
+    }
+    ctx.strokeStyle = '#c9fff042'; ctx.lineWidth = 3; ctx.strokeRect(field.left, field.top, field.right - field.left, field.bottom - field.top);
+    ctx.beginPath(); ctx.moveTo(W / 2, field.top); ctx.lineTo(W / 2, field.bottom); ctx.stroke();
+    ctx.beginPath(); ctx.arc(W / 2, H / 2, 86, 0, Math.PI * 2); ctx.stroke();
+    ctx.fillStyle = '#bfffff88'; ctx.beginPath(); ctx.arc(W / 2, H / 2, 5, 0, Math.PI * 2); ctx.fill();
+    // Original, unbranded goal bays and team-colored lights.
+    ctx.fillStyle = '#42e6c426'; ctx.fillRect(0, field.goalTop, field.left, field.goalBottom - field.goalTop);
+    ctx.fillStyle = '#ff895f26'; ctx.fillRect(field.right, field.goalTop, W - field.right, field.goalBottom - field.goalTop);
+    ctx.fillStyle = '#42e6c4'; ctx.fillRect(10, field.goalTop, 7, field.goalBottom - field.goalTop);
+    ctx.fillStyle = '#ff895f'; ctx.fillRect(W - 17, field.goalTop, 7, field.goalBottom - field.goalTop);
+    ctx.fillStyle = '#ffffff22'; ctx.font = '700 15px system-ui'; ctx.textAlign = 'center';
+    ctx.fillText('TURBO DOME', W / 2, 28);
+    // Boost meter
+    ctx.fillStyle = '#0007'; ctx.fillRect(22, H - 25, 150, 10);
+    ctx.fillStyle = '#f8ca62'; ctx.fillRect(22, H - 25, 150 * player.boost / 100, 10);
+    ctx.strokeStyle = '#fff8'; ctx.lineWidth = 1; ctx.strokeRect(22, H - 25, 150, 10);
+    ctx.fillStyle = '#fff'; ctx.font = '11px system-ui'; ctx.textAlign = 'left'; ctx.fillText('BOOST', 22, H - 31);
+  }
+  function drawCar(car) {
+    ctx.save(); ctx.translate(car.x, car.y); ctx.rotate(car.angle);
+    // Simple custom hover-car silhouette; no real-world vehicle marks or logos.
+    ctx.shadowColor = car.color; ctx.shadowBlur = 14;
+    ctx.fillStyle = '#07131c'; ctx.beginPath(); ctx.roundRect(-22, -17, 44, 34, 10); ctx.fill();
+    ctx.shadowBlur = 0; ctx.fillStyle = car.color; ctx.beginPath(); ctx.roundRect(-24, -13, 48, 26, 9); ctx.fill();
+    ctx.fillStyle = '#ffffff33'; ctx.fillRect(-6, -11, 18, 22);
+    ctx.fillStyle = '#d9ffff'; ctx.fillRect(15, -8, 6, 5); ctx.fillRect(15, 3, 6, 5);
+    ctx.fillStyle = '#12212b'; ctx.fillRect(-17, -19, 12, 4); ctx.fillRect(-17, 15, 12, 4);
+    ctx.fillStyle = car.accent; ctx.beginPath(); ctx.moveTo(20, -8); ctx.lineTo(31, 0); ctx.lineTo(20, 8); ctx.closePath(); ctx.fill();
+    ctx.restore();
+  }
+  function drawBall() {
+    ctx.save(); ctx.shadowColor = '#f5ffff'; ctx.shadowBlur = 18;
+    const grad = ctx.createRadialGradient(ball.x - 6, ball.y - 7, 2, ball.x, ball.y, ball.r);
+    grad.addColorStop(0, '#ffffff'); grad.addColorStop(1, '#a8c9d4');
+    ctx.fillStyle = grad; ctx.beginPath(); ctx.arc(ball.x, ball.y, ball.r, 0, Math.PI * 2); ctx.fill();
+    ctx.shadowBlur = 0; ctx.strokeStyle = '#71909a'; ctx.lineWidth = 2;
+    ctx.beginPath(); ctx.arc(ball.x, ball.y, ball.r * .56, 0, Math.PI * 2); ctx.stroke();
+    ctx.restore();
+  }
+  function draw() {
+    drawField();
+    for (const p of particles) { ctx.globalAlpha = Math.max(0, p.life * 3); ctx.fillStyle = p.color; ctx.beginPath(); ctx.arc(p.x, p.y, 3 + p.life * 8, 0, Math.PI * 2); ctx.fill(); }
+    ctx.globalAlpha = 1; drawCar(player); drawCar(rival); drawBall();
+  }
+  function frame(time) {
+    const dt = Math.min(.033, (time - (lastTime || time)) / 1000); lastTime = time;
+    update(dt); draw(); requestAnimationFrame(frame);
+  }
+  const down = e => {
+    const key = e.key.toLowerCase();
+    if ([' ', 'arrowup', 'arrowdown', 'arrowleft', 'arrowright'].includes(key)) e.preventDefault();
+    keys.add(key);
+    if (key === 'r') newMatch();
+  };
+  window.addEventListener('keydown', down);
+  window.addEventListener('keyup', e => keys.delete(e.key.toLowerCase()));
+  window.addEventListener('blur', () => keys.clear());
+  document.querySelector('#restart').addEventListener('click', newMatch);
+  document.querySelectorAll('.touch button').forEach(button => {
+    const key = button.dataset.key;
+    const press = e => { e.preventDefault(); keys.add(key); };
+    const release = e => { e.preventDefault(); keys.delete(key); };
+    button.addEventListener('pointerdown', press); button.addEventListener('pointerup', release);
+    button.addEventListener('pointerleave', release); button.addEventListener('pointercancel', release);
+  });
+  newMatch(); requestAnimationFrame(frame);
+})();
+</script>
+</body>
+</html>
